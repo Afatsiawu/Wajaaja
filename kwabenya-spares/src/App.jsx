@@ -2130,6 +2130,11 @@ function SellerDashboardView() {
   const myProducts = products.filter((p) => p.shop_id === shop.shop_id); // only this shop's own listings
   const lowStock = myProducts.filter((p) => p.stock_quantity <= 5).length; // count of parts at/under the low-stock threshold
   const [orders, setOrders] = useState([]);
+  const [reportPeriod, setReportPeriod] = useState('day');
+  const [reportDate, setReportDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Accra' }));
+  const [salesReport, setSalesReport] = useState(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState('');
   const [editingProduct, setEditingProduct] = useState(null);
   const [shopForm, setShopForm] = useState({
     shop_name: shop.shop_name,
@@ -2172,6 +2177,23 @@ function SellerDashboardView() {
       .catch(() => { /* offline demo: leave the list empty */ });
     return () => { active = false; };
   }, [shop.shop_id]);
+
+  useEffect(() => {
+    if (auth?.user?.role !== 'SELLER') {
+      setReportLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setReportLoading(true);
+    setReportError('');
+    api.getSellerSalesReport({ period: reportPeriod, date: reportDate })
+      .then((data) => { if (active) setSalesReport(data); })
+      .catch((error) => {
+        if (active) setReportError(error?.message || 'Could not load the sales report.');
+      })
+      .finally(() => { if (active) setReportLoading(false); });
+    return () => { active = false; };
+  }, [reportPeriod, reportDate, auth?.user?.role]);
 
   // updateOrderStatus: moves an order through the fulfilment workflow and
   // reflects the new status locally.
@@ -2284,6 +2306,90 @@ function SellerDashboardView() {
           Mark {shop.mechanic.is_on_duty ? 'busy' : 'available'}
         </button>
       </div>
+
+      {auth?.user?.role === 'SELLER' && (
+        <section className="bg-stone-900 border border-stone-800 rounded-sm p-4 sm:p-5 mb-8">
+          <div className="flex items-start justify-between flex-wrap gap-4 mb-5">
+            <div>
+              <p className="font-mono text-xs tracking-widest text-orange-600 uppercase mb-1">Sales reports</p>
+              <h2 className="font-display text-2xl sm:text-3xl tracking-wide text-stone-100">Products sold &amp; revenue</h2>
+              <p className="text-stone-500 text-xs mt-1">Completed orders placed within the selected period.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <label className="sr-only" htmlFor="sales-report-period">Report period</label>
+              <select
+                id="sales-report-period"
+                value={reportPeriod}
+                onChange={(e) => setReportPeriod(e.target.value)}
+                className="bg-stone-800 border border-stone-700 text-stone-100 text-xs font-mono rounded-sm px-3 py-2 outline-none"
+              >
+                <option value="day">Daily</option>
+                <option value="week">Weekly</option>
+                <option value="month">Monthly</option>
+                <option value="year">Yearly</option>
+              </select>
+              <label className="sr-only" htmlFor="sales-report-date">Date within report period</label>
+              <input
+                id="sales-report-date"
+                type="date"
+                value={reportDate}
+                onChange={(e) => setReportDate(e.target.value)}
+                className="bg-stone-800 border border-stone-700 text-stone-100 text-xs font-mono rounded-sm px-3 py-2 outline-none"
+              />
+            </div>
+          </div>
+          {salesReport && (
+            <p className="text-stone-500 text-xs font-mono mb-4">
+              Period: {salesReport.start_date} — {salesReport.end_date}
+            </p>
+          )}
+          {reportError ? (
+            <p role="alert" className="text-red-400 text-sm">{reportError}</p>
+          ) : reportLoading ? (
+            <p className="text-stone-500 text-sm">Generating report…</p>
+          ) : salesReport && (
+            <>
+              <div className="grid sm:grid-cols-3 gap-3 mb-5">
+                <div className="bg-stone-950 border border-stone-800 rounded-sm p-3">
+                  <p className="text-stone-500 text-xs font-mono uppercase mb-1">Completed orders</p>
+                  <p className="text-stone-100 text-xl font-bold font-mono">{salesReport.order_count}</p>
+                </div>
+                <div className="bg-stone-950 border border-stone-800 rounded-sm p-3">
+                  <p className="text-stone-500 text-xs font-mono uppercase mb-1">Units sold</p>
+                  <p className="text-stone-100 text-xl font-bold font-mono">{salesReport.units_sold}</p>
+                </div>
+                <div className="bg-stone-950 border border-stone-800 rounded-sm p-3">
+                  <p className="text-stone-500 text-xs font-mono uppercase mb-1">Sales revenue</p>
+                  <p className="text-orange-500 text-xl font-bold font-mono">{formatGHS(salesReport.revenue)}</p>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="text-stone-500 text-xs font-mono uppercase border-b border-stone-800">
+                      <th className="py-2 pr-3">Product</th>
+                      <th className="py-2 px-3 text-right">Units sold</th>
+                      <th className="py-2 pl-3 text-right">Revenue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {salesReport.products.map((product) => (
+                      <tr key={`${product.product_id ?? 'removed'}-${product.product_name}`} className="border-b border-stone-800/70 last:border-0">
+                        <td className="py-3 pr-3 text-stone-200">{product.product_name}</td>
+                        <td className="py-3 px-3 text-right font-mono text-stone-300">{product.units_sold}</td>
+                        <td className="py-3 pl-3 text-right font-mono text-stone-300">{formatGHS(product.revenue)}</td>
+                      </tr>
+                    ))}
+                    {salesReport.products.length === 0 && (
+                      <tr><td colSpan="3" className="py-4 text-stone-500 text-center">No completed sales in this period.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {/* Incoming orders + fulfilment workflow */}
       <SectionLabel eyebrow={`${orders.length} order${orders.length === 1 ? '' : 's'}`} title="Incoming orders" />

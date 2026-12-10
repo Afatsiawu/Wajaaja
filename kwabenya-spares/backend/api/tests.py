@@ -1,9 +1,13 @@
+from datetime import datetime
+from decimal import Decimal
+
 from django.test import TestCase
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework import status
 
-from .models import Shop, Product, Category, Notification
+from .models import Shop, Product, Category, Notification, Order, OrderItem
 
 User = get_user_model()
 
@@ -157,3 +161,92 @@ class SellerVerificationTests(TestCase):
         names = [s["shop_name"] for s in res.data.get("results", res.data)]
         self.assertNotIn("Pending Shop", names)
         self.assertIn("Approved Shop", names)
+
+
+class SellerSalesReportTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.seller = User.objects.create_user(
+            username="report_seller", password="pass1234", role=User.Role.SELLER,
+            phone_number="0240000201",
+        )
+        self.customer = User.objects.create_user(
+            username="report_customer", password="pass1234", role=User.Role.RIDER,
+            phone_number="0240000202",
+        )
+        self.shop = Shop.objects.create(
+            owner=self.seller, shop_name="Report Shop", landmark_address="Somewhere",
+            latitude=5.0, longitude=-0.2, opening_time="07:00", closing_time="19:00",
+        )
+        from rest_framework.authtoken.models import Token
+        token, _ = Token.objects.get_or_create(user=self.seller)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+
+    def _order(self, day, status_value, lines):
+        order = Order.objects.create(
+            customer=self.customer, shop=self.shop, status=status_value,
+            total=sum((price * quantity for price, quantity, _ in lines), Decimal("0.00")),
+        )
+        created_at = timezone.make_aware(
+            datetime(2025, 3, day, 12, 0),
+            timezone.get_current_timezone(),
+        )
+        Order.objects.filter(pk=order.pk).update(created_at=created_at)
+        for price, quantity, product_name in lines:
+            OrderItem.objects.create(
+                order=order, product_name=product_name, unit_price=price, quantity=quantity,
+            )
+        return order
+
+    def test_monthly_report_counts_completed_sales_and_groups_products(self):
+        self._order(5, Order.Status.COMPLETED, [
+            (Decimal("5.50"), 3, "Clutch Cable"),
+            (Decimal("11.00"), 2, "Brake Lever"),
+        ])
+        self._order(5, Order.Status.CANCELLED, [
+            (Decimal("99.00"), 4, "Cancelled item"),
+        ])
+        self._order(1, Order.Status.COMPLETED, [
+            (Decimal("20.00"), 1, "Earlier item"),
+        ])
+
+        response = self.client.get(
+            "/api/seller/reports/sales/?period=month&date=2025-03-05",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["start_date"], "2025-03-01")
+        self.assertEqual(response.data["end_date"], "2025-03-31")
+        self.assertEqual(response.data["order_count"], 2)
+        self.assertEqual(response.data["units_sold"], 6)
+        self.assertEqual(response.data["revenue"], "58.50")
+        self.assertEqual(
+            [(p["product_name"], p["units_sold"], p["revenue"]) for p in response.data["products"]],
+            [("Brake Lever", 2, "22.00"), ("Clutch Cable", 3, "16.50"), ("Earlier item", 1, "20.00")],
+        )
+
+    def test_daily_weekly_and_yearly_period_boundaries(self):
+        periods = [
+            ("day", "2025-03-05", "2025-03-05", "2025-03-05"),
+            ("week", "2025-03-05", "2025-03-03", "2025-03-09"),
+            ("year", "2025-03-05", "2025-01-01", "2025-12-31"),
+        ]
+        for period, report_date, start_date, end_date in periods:
+            with self.subTest(period=period):
+                response = self.client.get(
+                    "/api/seller/reports/sales/",
+                    {"period": period, "date": report_date},
+                )
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["start_date"], start_date)
+                self.assertEqual(response.data["end_date"], end_date)
+
+    def test_report_rejects_non_sellers_and_invalid_periods(self):
+        response = self.client.get("/api/seller/reports/sales/?period=quarter")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        from rest_framework.authtoken.models import Token
+        customer_token, _ = Token.objects.get_or_create(user=self.customer)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {customer_token.key}")
+        response = self.client.get("/api/seller/reports/sales/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

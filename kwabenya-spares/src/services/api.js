@@ -111,6 +111,7 @@ export const api = {
   getOrder: (id) => request(`/orders/${id}/`),
   createOrder: (data) => request('/orders/', { method: 'POST', body: JSON.stringify(data) }),
   updateOrderStatus: (id, status) => request(`/orders/${id}/update_status/`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  getSellerSalesReport: (params = {}) => request(`/seller/reports/sales/?${new URLSearchParams(params)}`),
 
   // --- reviews -----------------------------------------------------------
   getReviews: (params = {}) => request(`/reviews/?${new URLSearchParams(params)}`),

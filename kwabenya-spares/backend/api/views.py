@@ -5,7 +5,11 @@ create, update, delete) for one model, wired up via api/urls.py.
 """
 # Q: lets filter conditions be combined with OR (Django's .filter() only
 # does AND by default) — used for the multi-field search below.
-from django.db.models import Q
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.db.models import DecimalField, ExpressionWrapper, F, Q
+from django.utils import timezone
 # viewsets: the base classes that auto-generate list/retrieve/create/
 # update/delete behavior from a queryset + serializer.
 from rest_framework import viewsets
@@ -471,6 +475,88 @@ class OrderViewSet(viewsets.ModelViewSet):
             message=f"Order #{order.pk} is now {order.get_status_display()}.",
         )
         return Response(OrderSerializer(order).data)
+
+
+class SellerSalesReportView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "SELLER":
+            raise PermissionDenied("Only sellers can view sales reports.")
+
+        period = request.query_params.get("period", "month").lower()
+        if period not in {"day", "week", "month", "year"}:
+            return Response(
+                {"detail": "Period must be day, week, month, or year."},
+                status=400,
+            )
+
+        report_date_param = request.query_params.get("date")
+        try:
+            report_date = (
+                date.fromisoformat(report_date_param)
+                if report_date_param
+                else timezone.localdate()
+            )
+        except ValueError:
+            return Response({"detail": "Date must use YYYY-MM-DD format."}, status=400)
+
+        if period == "day":
+            start_date = end_date = report_date
+        elif period == "week":
+            start_date = report_date - timedelta(days=report_date.weekday())
+            end_date = start_date + timedelta(days=6)
+        elif period == "month":
+            start_date = report_date.replace(day=1)
+            if report_date.month == 12:
+                next_month = date(report_date.year + 1, 1, 1)
+            else:
+                next_month = date(report_date.year, report_date.month + 1, 1)
+            end_date = next_month - timedelta(days=1)
+        else:
+            start_date = date(report_date.year, 1, 1)
+            end_date = date(report_date.year, 12, 31)
+
+        completed_orders = Order.objects.filter(
+            shop__owner=request.user,
+            status=Order.Status.COMPLETED,
+            created_at__date__range=(start_date, end_date),
+        )
+        items = OrderItem.objects.filter(order__in=completed_orders)
+        line_revenue = ExpressionWrapper(
+            F("unit_price") * F("quantity"),
+            output_field=DecimalField(max_digits=12, decimal_places=2),
+        )
+        totals = items.aggregate(
+            units_sold=Sum("quantity"),
+            revenue=Sum(line_revenue),
+        )
+        products = (
+            items.values("product_id", "product_name")
+            .annotate(
+                units_sold=Sum("quantity"),
+                revenue=Sum(line_revenue),
+            )
+            .order_by("product_name", "product_id")
+        )
+
+        return Response({
+            "period": period,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "order_count": completed_orders.aggregate(count=Count("id", distinct=True))["count"],
+            "units_sold": totals["units_sold"] or 0,
+            "revenue": f'{totals["revenue"] or Decimal("0.00"):.2f}',
+            "products": [
+                {
+                    "product_id": product["product_id"],
+                    "product_name": product["product_name"],
+                    "units_sold": product["units_sold"],
+                    "revenue": f'{product["revenue"]:.2f}',
+                }
+                for product in products
+            ],
+        })
 
 
 # ---------------------------------------------------------------------------

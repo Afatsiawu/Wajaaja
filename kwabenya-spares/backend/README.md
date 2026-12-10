@@ -43,6 +43,10 @@ Capstone feature endpoints:
 - `POST /api/auth/register/`, `POST /api/auth/login/`, `POST /api/auth/logout/`, `GET /api/auth/me/`
   (token authentication — send `Authorization: Token <key>`)
 - `/api/orders/` — list/create orders; `PATCH /api/orders/<id>/update_status/`
+- `GET /api/seller/reports/sales/?period=day|week|month|year&date=YYYY-MM-DD`
+  — seller-only report of completed orders placed in the selected Ghana-local
+  period, including total orders, units, revenue, and per-product totals. The
+  date is optional and defaults to today; weeks run Monday through Sunday.
 - `/api/reviews/?product=<id>` — list/create product reviews and ratings
 - `/api/notifications/` — user notifications; `PATCH .../mark_read/` and
   `PATCH /api/notifications/mark_all_read/`
